@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Otto Drone AI Challenge</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;800&family=Space+Grotesk:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game-canvas"></canvas>
+
+      <!-- Flight HUD -->
+      <div id="hud" class="hidden">
+        <div class="hud-brand">OTTO AI CHALLENGE</div>
+
+        <aside class="controls-banner">
+          <p class="controls-title">CONTROLS</p>
+          <ul class="controls-list">
+            <li><span class="keys"><kbd>W</kbd><kbd>S</kbd></span><span>Forward / back</span></li>
+            <li><span class="keys"><kbd>A</kbd><kbd>D</kbd></span><span>Turn</span></li>
+            <li><span class="keys"><kbd>Space</kbd></span><span>Climb</span></li>
+            <li><span class="keys"><kbd>Shift</kbd></span><span>Descend</span></li>
+            <li><span class="keys"><kbd>Esc</kbd></span><span>Abort</span></li>
+          </ul>
+          <p class="controls-note">Camera follows you · collect every ring, then land on gold</p>
+        </aside>
+
+        <div class="hud-stats">
+          <div><span>TIME</span> <strong id="hud-time">0.0</strong></div>
+          <div><span>SPD</span> <strong id="hud-speed">0</strong></div>
+          <div><span>NRG</span> <strong id="hud-energy">100</strong></div>
+          <div><span>HP</span> <strong id="hud-hp">100</strong></div>
+          <div><span>GATES</span> <strong id="hud-gates">0/8</strong></div>
+          <div><span>HITS</span> <strong id="hud-hits">0</strong></div>
+          <div><span>WIND</span> <strong id="hud-wind">0</strong></div>
+          <div><span>BEST</span> <strong id="hud-best">0</strong></div>
+        </div>
+
+        <div class="rival-strip">
+          <div class="rival alpha">α ALPHA <span id="rival-alpha">READY</span></div>
+          <div class="rival bravo">β BRAVO <span id="rival-bravo">READY</span></div>
+        </div>
+
+        <div id="countdown" class="countdown hidden">3</div>
+        <div id="objective" class="objective">Collect ALL gold rings · then land on the finish pad</div>
+      </div>
+
+      <!-- Menu -->
+      <div id="screen-menu" class="screen">
+        <div class="menu-bg voxel-bg"></div>
+        <div class="menu-panel">
+          <p class="eyebrow">VOXEL RACE · AI CHALLENGE</p>
+          <h1 class="brand">OTTO</h1>
+          <p class="tagline">Drone AI Challenge</p>
+          <p class="lede">
+            Race a Minecraft-inspired obstacle course against Alpha (risky &amp; fast) and Bravo
+            (steady &amp; precise). Beat the fans, caves, and moving walls — then land clean.
+          </p>
+          <p class="best-line">Best score: <strong id="menu-best">0</strong></p>
+          <div class="menu-actions">
+            <button class="btn accent" data-go="briefing">Start Mission</button>
+            <button class="btn primary" data-go="workshop">Tune Drone</button>
+            <button class="btn" data-go="tutorial">How to Play</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Briefing / launch -->
+      <div id="screen-briefing" class="screen hidden">
+        <div class="panel side-panel launch-panel">
+          <button class="back" data-go="menu">← Menu</button>
+          <h2>Launch Zone</h2>
+          <p class="panel-copy">
+            You are on the charging pad. Mission starts after countdown. To win you must collect
+            <strong>every gold ring</strong>, then land on the finish platform.
+          </p>
+          <ul class="mission-list">
+            <li>Collect all gold rings on the course</li>
+            <li>Survive sharp turns, fans, and movers</li>
+            <li>Race α Alpha &amp; β Bravo</li>
+            <li>Land on the gold pad only after all rings</li>
+          </ul>
+          <p class="best-line">Best: <strong id="brief-best">0</strong></p>
+          <button class="btn accent full" id="btn-launch">Begin Countdown</button>
+        </div>
+      </div>
+
+      <!-- Workshop -->
+      <div id="screen-workshop" class="screen hidden">
+        <div class="panel side-panel">
+          <button class="back" data-go="menu">← Menu</button>
+          <h2>Drone Workshop</h2>
+          <p class="panel-copy">Tune for the course — energy drains with thrust and speed.</p>
+          <label class="slider"><span>Max Speed <em id="val-maxSpeed">55</em></span>
+            <input type="range" id="maxSpeed" min="30" max="85" value="55" /></label>
+          <label class="slider"><span>Thrust <em id="val-thrust">42</em></span>
+            <input type="range" id="thrust" min="25" max="70" value="42" /></label>
+          <label class="slider"><span>Agility <em id="val-agility">1.6</em></span>
+            <input type="range" id="agility" min="0.8" max="3" step="0.1" value="1.6" /></label>
+          <label class="slider"><span>Drag <em id="val-drag">0.93</em></span>
+            <input type="range" id="drag" min="0.85" max="0.98" step="0.01" value="0.93" /></label>
+          <label class="slider"><span>Lift <em id="val-lift">1.1</em></span>
+            <input type="range" id="lift" min="0.6" max="1.8" step="0.05" value="1.1" /></label>
+          <div class="preset-row">
+            <button class="btn small" data-preset="scout">Scout</button>
+            <button class="btn small" data-preset="racer">Racer</button>
+            <button class="btn small" data-preset="tank">Tank</button>
+          </div>
+          <button class="btn accent full" data-go="briefing">To Launch Zone</button>
+        </div>
+      </div>
+
+      <!-- Tutorial -->
+      <div id="screen-tutorial" class="screen hidden">
+        <div class="panel side-panel">
+          <button class="back" data-go="menu">← Menu</button>
+          <h2>How to Play</h2>
+          <ol class="mission-list numbered">
+            <li>Countdown locks you to the pad — then go.</li>
+            <li>Fly the long hairpin course and collect every gold ring.</li>
+            <li>Fans push you up, down, left, right, forward, or back.</li>
+            <li>Moving stone walls and the cave demand precision.</li>
+            <li>α Alpha cuts corners; β Bravo flies clean — same drone stats as you.</li>
+            <li>You only win after all rings + a gentle landing on the gold pad.</li>
+          </ol>
+          <button class="btn accent full" data-go="briefing">Got it — Launch</button>
+        </div>
+      </div>
+
+      <!-- Results -->
+      <div id="screen-results" class="screen hidden">
+        <div class="panel results-panel">
+          <h2>Mission Complete</h2>
+          <p class="place-line">Place <strong id="res-place">1</strong></p>
+          <p class="score-line"><strong id="res-score">0</strong> pts</p>
+          <p id="res-best-msg" class="best-msg hidden">New best score!</p>
+          <ul class="mission-list">
+            <li>Time: <strong id="res-time">0</strong>s</li>
+            <li>Gates: <strong id="res-gates">0</strong></li>
+            <li>Collisions: <strong id="res-hits">0</strong></li>
+            <li>Energy left: <strong id="res-energy">0</strong></li>
+            <li>α Alpha: <strong id="res-alpha">—</strong></li>
+            <li>β Bravo: <strong id="res-bravo">—</strong></li>
+          </ul>
+          <div class="menu-actions">
+            <button class="btn accent" data-go="briefing">Race Again</button>
+            <button class="btn" data-go="menu">Menu</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

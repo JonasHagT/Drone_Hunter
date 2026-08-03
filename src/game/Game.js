@@ -1,0 +1,319 @@
+import * as THREE from "three";
+import { Drone } from "./Drone.js";
+import { Course } from "./Course.js";
+import { AICompetitor } from "./AICompetitor.js";
+import { Input } from "./Input.js";
+import { ConfettiCannons } from "./ConfettiCannons.js";
+
+/**
+ * Race states: menu | briefing | countdown | racing | finished
+ */
+export class Game {
+  constructor(canvas, state) {
+    this.canvas = canvas;
+    this.state = state;
+    this.phase = "menu";
+    this.clock = new THREE.Clock();
+    this._time = 0;
+    this.countdown = 3;
+    this.raceTime = 0;
+    this.gateBonus = 0;
+    this.result = null;
+
+    this.renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: true,
+      powerPreference: "high-performance",
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.15;
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x87ceeb);
+    this.scene.fog = new THREE.Fog(0xc9e7f2, 80, 260);
+
+    this.camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 500);
+    this._setupLights();
+
+    this.course = new Course(this.scene);
+    this.confetti = new ConfettiCannons(
+      this.scene,
+      this.course.finish,
+      this.course.bounds.maxY,
+    );
+    this.drone = new Drone(state.drone);
+    this.scene.add(this.drone.group);
+    this.drone.reset(this.course.start);
+
+    this.alpha = new AICompetitor(this.course, "alpha", state.drone);
+    this.bravo = new AICompetitor(this.course, "bravo", state.drone);
+    this.scene.add(this.alpha.group);
+    this.scene.add(this.bravo.group);
+
+    this.input = new Input();
+    this.input.bindCanvas(canvas);
+    this.input.setEnabled(false);
+
+    this._camPos = new THREE.Vector3(0, 10, -8);
+    this._lookAt = new THREE.Vector3();
+
+    window.addEventListener("resize", () => this.resize());
+    this._raf = requestAnimationFrame(() => this._loop());
+  }
+
+  _setupLights() {
+    this.scene.add(new THREE.HemisphereLight(0xfff4d6, 0x5a8f4a, 0.85));
+    const sun = new THREE.DirectionalLight(0xfff1c9, 1.15);
+    sun.position.set(40, 80, 20);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.camera.left = -60;
+    sun.shadow.camera.right = 60;
+    sun.shadow.camera.top = 60;
+    sun.shadow.camera.bottom = -60;
+    this.scene.add(sun);
+  }
+
+  applyDroneParams(params) {
+    this.state.drone = { ...this.state.drone, ...params };
+    this.drone.setParams(this.state.drone);
+    this.alpha.setParams(this.state.drone);
+    this.bravo.setParams(this.state.drone);
+  }
+
+  setPhase(phase) {
+    this.phase = phase;
+    if (phase === "menu") {
+      this.input.setEnabled(false);
+      this.drone.locked = true;
+    }
+    if (phase === "briefing") {
+      this.input.setEnabled(false);
+      this._resetRace();
+    }
+    if (phase === "countdown") {
+      this.countdown = 3.2;
+      this.input.setEnabled(true);
+      this.drone.locked = true;
+      this._snapChaseCamera();
+    }
+    if (phase === "racing") {
+      this.drone.locked = false;
+      this.input.setEnabled(true);
+      this.raceTime = 0;
+      this._snapChaseCamera();
+    }
+    if (phase === "finished") {
+      this.input.setEnabled(false);
+      this.drone.locked = true;
+    }
+  }
+
+  startMission() {
+    this.setPhase("countdown");
+  }
+
+  _resetRace() {
+    this.course.resetGates();
+    this.drone.setParams(this.state.drone);
+    this.drone.reset(this.course.start);
+    this.alpha.setParams(this.state.drone);
+    this.bravo.setParams(this.state.drone);
+    this.alpha.reset();
+    this.bravo.reset();
+    this.raceTime = 0;
+    this.gateBonus = 0;
+    this.result = null;
+  }
+
+  resize() {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  }
+
+  _score() {
+    const timePenalty = this.raceTime * 4;
+    const collisionPenalty = this.drone.collisions * 35;
+    const energyBonus = this.drone.energy * 2.5;
+    const gates = this.course.gatesDone() * 120;
+    const finishBonus = 400;
+    const raw = finishBonus + gates + energyBonus - timePenalty - collisionPenalty;
+    return Math.max(0, Math.round(raw));
+  }
+
+  _finish() {
+    const score = this._score();
+    const best = this.state.bestScore || 0;
+    const isBest = score > best;
+    if (isBest) this.state.bestScore = score;
+    this.result = {
+      score,
+      best: this.state.bestScore,
+      isBest,
+      time: this.raceTime,
+      collisions: this.drone.collisions,
+      energy: Math.round(this.drone.energy),
+      gates: this.course.gatesDone(),
+      gatesTotal: this.course.gates.length,
+      alphaTime: this.alpha.finished ? this.alpha.time : null,
+      bravoTime: this.bravo.finished ? this.bravo.time : null,
+      alphaCrashed: this.alpha.crashed,
+      place: this._place(),
+    };
+    this.confetti.fire();
+    this.setPhase("finished");
+    // Let the cannons play before covering the scene with results
+    clearTimeout(this._resultTimer);
+    this._resultTimer = setTimeout(() => {
+      if (this.onResult) this.onResult(this.result);
+    }, 2400);
+  }
+
+  _place() {
+    const finished = [{ id: "you", t: this.raceTime }];
+    if (this.alpha.finished) finished.push({ id: "alpha", t: this.alpha.time });
+    if (this.bravo.finished) finished.push({ id: "bravo", t: this.bravo.time });
+    finished.sort((a, b) => a.t - b.t);
+    const idx = finished.findIndex((f) => f.id === "you");
+    return idx < 0 ? finished.length + 1 : idx + 1;
+  }
+
+  _chaseCameraPose() {
+    const pos = this.drone.group.position;
+    // Sit behind the drone facing its yaw; keep a high enough eye height
+    const back = new THREE.Vector3(Math.sin(this.drone.yaw), 0, Math.cos(this.drone.yaw));
+    const desired = pos.clone().addScaledVector(back, 11).add(new THREE.Vector3(0, 5.5, 0));
+    const b = this.course.bounds;
+    desired.x = THREE.MathUtils.clamp(desired.x, b.minX - 2, b.maxX + 2);
+    desired.y = THREE.MathUtils.clamp(desired.y, 5, b.maxY + 2);
+    desired.z = THREE.MathUtils.clamp(desired.z, b.minZ - 4, b.maxZ + 4);
+
+    // Look ahead along facing — same altitude band so we never stare at the dirt
+    const forward = new THREE.Vector3(-Math.sin(this.drone.yaw), 0, -Math.cos(this.drone.yaw));
+    const look = pos
+      .clone()
+      .addScaledVector(forward, 18)
+      .add(new THREE.Vector3(0, 2.2, 0));
+    return { desired, look };
+  }
+
+  _snapChaseCamera() {
+    const { desired, look } = this._chaseCameraPose();
+    this._camPos.copy(desired);
+    this._lookAt.copy(look);
+    this.camera.position.copy(this._camPos);
+    this.camera.lookAt(this._lookAt);
+  }
+
+  _updateCamera(dt) {
+    if (this.phase === "menu" || this.phase === "briefing") {
+      const t = this._time * 0.15;
+      this.camera.position.set(Math.sin(t) * 18, 12, -6 + Math.cos(t) * 10);
+      this.camera.lookAt(0.5, 4, 8);
+      return;
+    }
+
+    const { desired, look } = this._chaseCameraPose();
+    if (this._camPos.distanceTo(desired) > 24) {
+      this._camPos.copy(desired);
+      this._lookAt.copy(look);
+    } else {
+      this._camPos.lerp(desired, 1 - Math.exp(-dt * 9));
+      this._lookAt.lerp(look, 1 - Math.exp(-dt * 9));
+    }
+    this.camera.position.copy(this._camPos);
+    this.camera.lookAt(this._lookAt);
+  }
+
+  _loop() {
+    this._raf = requestAnimationFrame(() => this._loop());
+    const dt = Math.min(this.clock.getDelta(), 0.05);
+    this._time += dt;
+
+    this.course.update(dt);
+    this.confetti.update(dt);
+    const racing = this.phase === "racing";
+    const wind = racing ? this.course.getWindAt(this.drone.group.position) : new THREE.Vector3();
+
+    if (this.phase === "countdown") {
+      this.countdown -= dt;
+      this.drone.update(dt, this.input, new THREE.Vector3(), { canFly: false });
+      this.alpha.update(dt, false);
+      this.bravo.update(dt, false);
+      if (this.countdown <= 0) this.setPhase("racing");
+    } else if (this.phase === "racing") {
+      this.raceTime += dt;
+      const speed = this.drone.update(dt, this.input, wind, { canFly: true });
+
+      // Keep player inside the voxel course corridor
+      const lanePush = this.course.contain(this.drone.group.position, this.drone.velocity);
+      this.drone.velocity.addScaledVector(lanePush, dt);
+
+      if (this.course.collide(this.drone.group.position, 0.7)) {
+        this.drone.takeHit(12);
+      }
+      if (this.course.hitMover(this.drone.group.position)) {
+        this.drone.takeHit(18);
+      }
+
+      const g = this.course.checkGates(this.drone.group.position);
+      if (g) this.gateBonus += g * 120;
+
+      this.alpha.update(dt, true);
+      this.course.contain(this.alpha.group.position, this.alpha.velocity, 14);
+      this.bravo.update(dt, true);
+      this.course.contain(this.bravo.group.position, this.bravo.velocity, 14);
+
+      this.drone.integrity = Math.max(this.drone.integrity, 0);
+
+      if (this.course.canComplete(this.drone.group.position, speed)) {
+        this._finish();
+      }
+    } else if (this.phase === "menu" || this.phase === "briefing" || this.phase === "finished") {
+      this.drone.update(dt, this.input, new THREE.Vector3(), { canFly: false });
+      for (const r of this.drone.rotors) r.rotation.y += dt * 12;
+      this.alpha.update(dt, false);
+      this.bravo.update(dt, false);
+    }
+
+    this._updateCamera(dt);
+    this.renderer.render(this.scene, this.camera);
+
+    if (this.onHud) {
+      this.onHud({
+        phase: this.phase,
+        countdown: Math.ceil(Math.max(0, this.countdown)),
+        time: this.raceTime,
+        speed: this.drone.velocity.length(),
+        alt: this.drone.group.position.y,
+        energy: this.drone.energy,
+        integrity: this.drone.integrity,
+        collisions: this.drone.collisions,
+        gates: this.course.gatesDone(),
+        gatesTotal: this.course.gates.length,
+        gatesLeft: this.course.gatesLeft(),
+        onPadBlocked: this.course.landedOnPad(this.drone.group.position, this.drone.velocity.length())
+          && this.course.gatesLeft() > 0,
+        best: this.state.bestScore || 0,
+        wind: wind.length(),
+        alpha: {
+          finished: this.alpha.finished,
+          crashed: this.alpha.crashed,
+          time: this.alpha.time,
+        },
+        bravo: {
+          finished: this.bravo.finished,
+          crashed: this.bravo.crashed,
+          time: this.bravo.time,
+        },
+        result: this.result,
+      });
+    }
+  }
+}
