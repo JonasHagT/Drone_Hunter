@@ -4,6 +4,8 @@ export class Input {
     this._justPressed = new Set();
     this._target = target;
     this.enabled = false;
+    /** When set, axis() returns this instead of keyboard (Claude / auto pilot). */
+    this.override = null;
 
     this._onKeyDown = (e) => {
       if (!this.keys.has(e.code)) this._justPressed.add(e.code);
@@ -27,7 +29,16 @@ export class Input {
     if (!enabled) {
       this.keys.clear();
       this._justPressed.clear();
+      this.override = null;
     }
+  }
+
+  setOverride(axis) {
+    this.override = axis;
+  }
+
+  clearOverride() {
+    this.override = null;
   }
 
   /** True once per key press (clears the edge). */
@@ -42,6 +53,13 @@ export class Input {
    */
   axis() {
     if (!this.enabled) return { x: 0, y: 0, z: 0 };
+    if (this.override) {
+      return {
+        x: this.override.x || 0,
+        y: this.override.y || 0,
+        z: this.override.z || 0,
+      };
+    }
     let x = 0;
     let z = 0;
     let y = 0;

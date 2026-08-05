@@ -4,6 +4,7 @@ import { Course } from "./Course.js";
 import { AICompetitor } from "./AICompetitor.js";
 import { Input } from "./Input.js";
 import { ConfettiCannons } from "./ConfettiCannons.js";
+import { ClaudeBrain, defaultBrain } from "./ClaudeBrain.js";
 
 /**
  * Race states: menu | briefing | countdown | racing | finished
@@ -12,6 +13,7 @@ export class Game {
   constructor(canvas, state) {
     this.canvas = canvas;
     this.state = state;
+    if (!this.state.brain) this.state.brain = defaultBrain();
     this.phase = "menu";
     this.clock = new THREE.Clock();
     this._time = 0;
@@ -53,6 +55,7 @@ export class Game {
     this.scene.add(this.alpha.group);
     this.scene.add(this.bravo.group);
 
+    this.brain = new ClaudeBrain(this.state.brain);
     this.input = new Input();
     this.input.bindCanvas(canvas);
     this.input.setEnabled(false);
@@ -82,6 +85,111 @@ export class Game {
     this.drone.setParams(this.state.drone);
     this.alpha.setParams(this.state.drone);
     this.bravo.setParams(this.state.drone);
+  }
+
+  applyBrainConfig(brain) {
+    this.state.brain = { ...defaultBrain(), ...this.state.brain, ...brain };
+    this.brain.setConfig(this.state.brain);
+  }
+
+  _brainActive() {
+    return !!(this.state.brain?.enabled && this.state.brain?.apiKey?.trim());
+  }
+
+  _brainTarget() {
+    return this.state.brain?.target || "you";
+  }
+
+  _controlledCraft() {
+    const target = this._brainTarget();
+    if (target === "alpha") return this.alpha;
+    if (target === "bravo") return this.bravo;
+    return this.drone;
+  }
+
+  _brainSnapshot() {
+    const craft = this._controlledCraft();
+    const pos = craft.group.position;
+    const vel = craft.velocity;
+    const yaw = craft.yaw ?? 0;
+    const fwd = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
+    const nextGate = this.course.gates.find((g) => !g.collected);
+    const finish = this.course.finish.padCenter;
+    const wind = this.course.getWindAt(pos);
+
+    // Cheap clearance probes for the model
+    const probe = (dir, max = 10) => {
+      const step = 0.8;
+      let d = step;
+      const tmp = new THREE.Vector3();
+      while (d <= max) {
+        tmp.copy(pos).addScaledVector(dir, d);
+        if (this.course.collide(tmp, 0.9) || this.course.hitMover(tmp)) return Number((d - step).toFixed(1));
+        d += step;
+      }
+      return max;
+    };
+
+    return {
+      target: this._brainTarget(),
+      time: Number(this.raceTime.toFixed(1)),
+      pos: { x: +pos.x.toFixed(1), y: +pos.y.toFixed(1), z: +pos.z.toFixed(1) },
+      vel: { x: +vel.x.toFixed(1), y: +vel.y.toFixed(1), z: +vel.z.toFixed(1) },
+      speed: +vel.length().toFixed(1),
+      yaw: +yaw.toFixed(2),
+      energy: craft.energy != null ? Math.round(craft.energy) : null,
+      integrity: craft.integrity != null ? Math.round(craft.integrity) : null,
+      collisions: craft.collisions || 0,
+      gatesDone: this.course.gatesDone(),
+      gatesTotal: this.course.gates.length,
+      gatesLeft: this.course.gatesLeft(),
+      nextRing: nextGate
+        ? {
+            x: +nextGate.position.x.toFixed(1),
+            y: +nextGate.position.y.toFixed(1),
+            z: +nextGate.position.z.toFixed(1),
+            dist: +pos.distanceTo(nextGate.position).toFixed(1),
+          }
+        : null,
+      finish: {
+        x: +finish.x.toFixed(1),
+        y: +finish.y.toFixed(1),
+        z: +finish.z.toFixed(1),
+        dist: +pos.distanceTo(finish).toFixed(1),
+      },
+      wind: { x: +wind.x.toFixed(1), y: +wind.y.toFixed(1), z: +wind.z.toFixed(1) },
+      clearance: {
+        forward: probe(fwd, 12),
+        left: probe(new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw)), 8),
+        right: probe(new THREE.Vector3(-Math.cos(yaw), 0, Math.sin(yaw)), 8),
+        up: probe(new THREE.Vector3(0, 1, 0), 6),
+        down: probe(new THREE.Vector3(0, -1, 0), 6),
+      },
+      lastIntent: this.brain.intent,
+    };
+  }
+
+  _syncBrainControls() {
+    const active = this._brainActive() && (this.phase === "racing" || this.phase === "countdown");
+    const target = this._brainTarget();
+
+    this.alpha.setExternalSteer(null);
+    this.bravo.setExternalSteer(null);
+
+    if (!active || this.phase !== "racing") {
+      this.input.clearOverride();
+      return;
+    }
+
+    if (target === "you") {
+      this.input.setOverride(this.brain.axis());
+    } else if (target === "alpha") {
+      this.input.clearOverride();
+      this.alpha.setExternalSteer(this.brain.steerHint(this.alpha.yaw));
+    } else if (target === "bravo") {
+      this.input.clearOverride();
+      this.bravo.setExternalSteer(this.brain.steerHint(this.bravo.yaw));
+    }
   }
 
   setPhase(phase) {
@@ -124,6 +232,9 @@ export class Game {
     this.bravo.setParams(this.state.drone);
     this.alpha.reset();
     this.bravo.reset();
+    this.brain.setConfig(this.state.brain);
+    this.brain.reset();
+    this.input.clearOverride();
     this.raceTime = 0;
     this.gateBonus = 0;
     this.result = null;
@@ -249,6 +360,11 @@ export class Game {
       if (this.countdown <= 0) this.setPhase("racing");
     } else if (this.phase === "racing") {
       this.raceTime += dt;
+      if (this._brainActive()) {
+        this.brain.update(dt, () => this._brainSnapshot());
+      }
+      this._syncBrainControls();
+
       const speed = this.drone.update(dt, this.input, wind, { canFly: true });
 
       // Keep player inside the voxel course corridor
@@ -276,6 +392,7 @@ export class Game {
         this._finish();
       }
     } else if (this.phase === "menu" || this.phase === "briefing" || this.phase === "finished") {
+      this.input.clearOverride();
       this.drone.update(dt, this.input, new THREE.Vector3(), { canFly: false });
       for (const r of this.drone.rotors) r.rotation.y += dt * 12;
       this.alpha.update(dt, false);
@@ -302,6 +419,13 @@ export class Game {
           && this.course.gatesLeft() > 0,
         best: this.state.bestScore || 0,
         wind: wind.length(),
+        brain: {
+          enabled: !!this.state.brain?.enabled,
+          target: this._brainTarget(),
+          status: this.brain.status,
+          reason: this.brain.lastReason || this.brain.intent?.reason || "",
+          error: this.brain.lastError || "",
+        },
         alpha: {
           finished: this.alpha.finished,
           crashed: this.alpha.crashed,
