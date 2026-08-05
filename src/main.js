@@ -180,6 +180,8 @@ document.getElementById("btn-launch").addEventListener("click", startFlight);
 
 window.addEventListener("keydown", (e) => {
   if (!game) return;
+  const tag = e.target?.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || e.target?.isContentEditable) return;
   if (e.code === "Escape" && (game.phase === "racing" || game.phase === "countdown")) {
     showScreen("menu");
   }
@@ -239,16 +241,43 @@ brainFields.temperature.addEventListener("input", () => {
 });
 
 for (const key of ["enabled", "target", "model", "apiKey", "systemPrompt", "skill"]) {
-  const el = brainFields[key];
-  el.addEventListener("change", () => persistBrainFromForm());
+  brainFields[key].addEventListener("change", () => persistBrainFromForm());
 }
 brainFields.thinkInterval.addEventListener("change", () => persistBrainFromForm());
 brainFields.temperature.addEventListener("change", () => persistBrainFromForm());
 
+// Autosave while typing so long prompts survive a reload or accidental navigation
+let autosaveTimer = 0;
+for (const key of ["apiKey", "systemPrompt", "skill"]) {
+  brainFields[key].addEventListener("input", () => {
+    clearTimeout(autosaveTimer);
+    autosaveTimer = setTimeout(() => {
+      persistBrainFromForm();
+      updateBrainStatusLine("Draft saved.");
+      setTimeout(() => updateBrainStatusLine(), 1200);
+    }, 600);
+  });
+}
+
+const brainDefaults = defaultBrain();
+document.getElementById("btn-reset-system").addEventListener("click", () => {
+  brainFields.systemPrompt.value = brainDefaults.systemPrompt;
+  persistBrainFromForm();
+  updateBrainStatusLine("System prompt reset to default.");
+  setTimeout(() => updateBrainStatusLine(), 1200);
+});
+document.getElementById("btn-reset-skill").addEventListener("click", () => {
+  brainFields.skill.value = brainDefaults.skill;
+  persistBrainFromForm();
+  updateBrainStatusLine("Skill reset to default.");
+  setTimeout(() => updateBrainStatusLine(), 1200);
+});
+
 document.getElementById("btn-brain-save").addEventListener("click", () => {
+  clearTimeout(autosaveTimer);
   persistBrainFromForm();
   updateBrainStatusLine("Brain saved.");
-  setTimeout(() => updateBrainStatusLine(), 900);
+  setTimeout(() => updateBrainStatusLine(), 1200);
 });
 
 function rivalStatus(r) {

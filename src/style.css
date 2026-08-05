@@ -270,8 +270,41 @@ body,
   resize: vertical;
 }
 .field textarea {
-  line-height: 1.4;
+  line-height: 1.45;
   min-height: 5rem;
+}
+.field-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.link-btn {
+  background: none;
+  border: none;
+  color: #2ecc71;
+  font-family: var(--font-body);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0;
+  cursor: pointer;
+  padding: 0;
+  text-transform: none;
+}
+.link-btn:hover {
+  color: #6ee7a0;
+  text-decoration: underline;
+}
+.prompt-box {
+  min-height: 8rem;
+  font-family: ui-monospace, "SFMono-Regular", "Menlo", monospace;
+  font-size: 0.82rem;
+  tab-size: 2;
+  white-space: pre-wrap;
+}
+.prompt-box:focus {
+  outline: none;
+  border-color: #f1c40f;
 }
 .field-toggle {
   display: flex;

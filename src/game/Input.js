@@ -1,3 +1,10 @@
+const TEXT_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT"]);
+
+function isTypingTarget(target) {
+  if (!target || !target.tagName) return false;
+  return TEXT_TAGS.has(target.tagName) || target.isContentEditable === true;
+}
+
 export class Input {
   constructor(target = window) {
     this.keys = new Set();
@@ -8,13 +15,19 @@ export class Input {
     this.override = null;
 
     this._onKeyDown = (e) => {
+      // Typing in a form field must never be captured as flight input
+      if (isTypingTarget(e.target)) return;
       if (!this.keys.has(e.code)) this._justPressed.add(e.code);
       this.keys.add(e.code);
-      if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.code)) {
+      // Only steal scroll keys while actually flying
+      if (this.enabled && ["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.code)) {
         e.preventDefault();
       }
     };
-    this._onKeyUp = (e) => this.keys.delete(e.code);
+    this._onKeyUp = (e) => {
+      if (isTypingTarget(e.target)) return;
+      this.keys.delete(e.code);
+    };
 
     target.addEventListener("keydown", this._onKeyDown);
     target.addEventListener("keyup", this._onKeyUp);

@@ -167,15 +167,23 @@
           <label class="slider"><span>Temperature <em id="val-temperature">0.20</em></span>
             <input type="range" id="brain-temperature" min="0" max="1" step="0.05" value="0.2" /></label>
 
-          <label class="field">
-            <span>System prompt</span>
-            <textarea id="brain-system" rows="5" spellcheck="false"></textarea>
-          </label>
+          <div class="field">
+            <span class="field-head">
+              System prompt
+              <button class="link-btn" id="btn-reset-system" type="button">Reset</button>
+            </span>
+            <textarea id="brain-system" class="prompt-box" rows="8" spellcheck="false"
+              placeholder="How should Claude think about flying this course?"></textarea>
+          </div>
 
-          <label class="field">
-            <span>Skill</span>
-            <textarea id="brain-skill" rows="7" spellcheck="false"></textarea>
-          </label>
+          <div class="field">
+            <span class="field-head">
+              Skill
+              <button class="link-btn" id="btn-reset-skill" type="button">Reset</button>
+            </span>
+            <textarea id="brain-skill" class="prompt-box" rows="10" spellcheck="false"
+              placeholder="Concrete tactics the pilot should follow…"></textarea>
+          </div>
 
           <p class="brain-hint" id="brain-status-line">Brain offline — enable and add an API key to race autonomously.</p>
 
