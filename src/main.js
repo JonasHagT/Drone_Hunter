@@ -5,7 +5,7 @@ import { defaultBrain } from "./game/ClaudeBrain.js";
 const canvas = document.getElementById("game-canvas");
 const state = loadState();
 if (!state.brain) state.brain = defaultBrain();
-const game = new Game(canvas, state);
+else state.brain = { ...defaultBrain(), ...state.brain };
 
 const screens = {
   menu: document.getElementById("screen-menu"),
@@ -39,6 +39,95 @@ const els = {
   brainStatusLine: document.getElementById("brain-status-line"),
 };
 
+/* —— Build Intelligence form (wired before Game so UI works even if WebGL fails) —— */
+const brainFields = {
+  enabled: document.getElementById("brain-enabled"),
+  target: document.getElementById("brain-target"),
+  apiKey: document.getElementById("brain-api-key"),
+  model: document.getElementById("brain-model"),
+  thinkInterval: document.getElementById("brain-thinkInterval"),
+  temperature: document.getElementById("brain-temperature"),
+  systemPrompt: document.getElementById("brain-system"),
+  skill: document.getElementById("brain-skill"),
+};
+
+function readBrainForm() {
+  return {
+    enabled: !!brainFields.enabled.checked,
+    target: brainFields.target.value || "you",
+    apiKey: brainFields.apiKey.value || "",
+    model: brainFields.model.value || "claude-sonnet-4-20250514",
+    thinkInterval: Number(brainFields.thinkInterval.value),
+    temperature: Number(brainFields.temperature.value),
+    systemPrompt: brainFields.systemPrompt.value,
+    skill: brainFields.skill.value,
+  };
+}
+
+function updateBrainStatusLine(flash) {
+  if (!els.brainStatusLine) return;
+  if (flash) {
+    els.brainStatusLine.textContent = flash;
+    return;
+  }
+  const b = { ...defaultBrain(), ...state.brain, ...readBrainForm() };
+  if (!b.enabled) {
+    els.brainStatusLine.textContent =
+      "Brain offline — enable and add an API key to race autonomously.";
+  } else if (!b.apiKey?.trim()) {
+    els.brainStatusLine.textContent =
+      "Enabled, but missing API key — Claude cannot reason yet.";
+  } else {
+    const who =
+      b.target === "alpha" ? "α Alpha" : b.target === "bravo" ? "β Bravo" : "your drone";
+    els.brainStatusLine.textContent = `Ready — Claude will pilot ${who} using your system prompt + skill.`;
+  }
+}
+
+function syncBrainForm() {
+  const b = { ...defaultBrain(), ...state.brain };
+  brainFields.enabled.checked = !!b.enabled;
+  brainFields.target.value = b.target || "you";
+  brainFields.apiKey.value = b.apiKey || "";
+  if (b.model && ![...brainFields.model.options].some((o) => o.value === b.model)) {
+    const opt = document.createElement("option");
+    opt.value = b.model;
+    opt.textContent = b.model;
+    brainFields.model.appendChild(opt);
+  }
+  brainFields.model.value = b.model || "claude-sonnet-4-20250514";
+  brainFields.thinkInterval.value = b.thinkInterval ?? 0.85;
+  brainFields.temperature.value = b.temperature ?? 0.2;
+  document.getElementById("val-thinkInterval").textContent = Number(
+    brainFields.thinkInterval.value,
+  ).toFixed(2);
+  document.getElementById("val-temperature").textContent = Number(
+    brainFields.temperature.value,
+  ).toFixed(2);
+  brainFields.systemPrompt.value = b.systemPrompt || "";
+  brainFields.skill.value = b.skill || "";
+  updateBrainStatusLine();
+}
+
+function persistBrainFromForm() {
+  const brain = readBrainForm();
+  state.brain = { ...defaultBrain(), ...brain };
+  if (game) game.applyBrainConfig(state.brain);
+  saveState(state);
+  updateBrainStatusLine();
+}
+
+syncBrainForm();
+
+let game = null;
+try {
+  game = new Game(canvas, state);
+} catch (err) {
+  console.error("Game failed to start (WebGL?)", err);
+  els.brainStatusLine.textContent =
+    "3D view failed to start, but Build Intelligence settings still save.";
+}
+
 function showScreen(name) {
   for (const [key, el] of Object.entries(screens)) {
     el.classList.toggle("hidden", key !== name);
@@ -50,16 +139,16 @@ function showScreen(name) {
   }
 
   if (name === "menu") {
-    game.setPhase("menu");
+    if (game) game.setPhase("menu");
     els.menuBest.textContent = state.bestScore || 0;
   } else if (name === "briefing") {
-    game.setPhase("briefing");
+    if (game) game.setPhase("briefing");
     els.briefBest.textContent = state.bestScore || 0;
   } else if (name === "workshop" || name === "tutorial" || name === "brain") {
-    game.setPhase("menu");
+    if (game) game.setPhase("menu");
     if (name === "brain") syncBrainForm();
   } else if (name === "results") {
-    game.setPhase("finished");
+    if (game) game.setPhase("finished");
   }
 
   saveState(state);
@@ -67,6 +156,10 @@ function showScreen(name) {
 
 function startFlight() {
   persistBrainFromForm();
+  if (!game) {
+    alert("Game renderer is not available in this browser.");
+    return;
+  }
   for (const el of Object.values(screens)) el.classList.add("hidden");
   hud.classList.remove("hidden");
   game.startMission();
@@ -77,9 +170,7 @@ document.querySelectorAll("[data-go]").forEach((btn) => {
     const go = btn.dataset.go;
     if (go === "fly") startFlight();
     else {
-      if (document.getElementById("screen-brain")?.classList.contains("hidden") === false) {
-        persistBrainFromForm();
-      }
+      if (!screens.brain.classList.contains("hidden")) persistBrainFromForm();
       showScreen(go);
     }
   });
@@ -88,6 +179,7 @@ document.querySelectorAll("[data-go]").forEach((btn) => {
 document.getElementById("btn-launch").addEventListener("click", startFlight);
 
 window.addEventListener("keydown", (e) => {
+  if (!game) return;
   if (e.code === "Escape" && (game.phase === "racing" || game.phase === "countdown")) {
     showScreen("menu");
   }
@@ -119,7 +211,7 @@ for (const key of droneKeys) {
   document.getElementById(key).addEventListener("input", () => {
     const params = readDrone();
     document.getElementById(`val-${key}`).textContent = formatVal(key, params[key]);
-    game.applyDroneParams(params);
+    if (game) game.applyDroneParams(params);
     saveState(state);
   });
 }
@@ -128,177 +220,115 @@ document.querySelectorAll("[data-preset]").forEach((btn) => {
   btn.addEventListener("click", () => {
     const preset = PRESETS[btn.dataset.preset];
     if (!preset) return;
-    game.applyDroneParams(preset);
+    if (game) game.applyDroneParams(preset);
+    else state.drone = { ...state.drone, ...preset };
     syncSliders();
     saveState(state);
   });
 });
 
-/* —— Build Intelligence form —— */
-const brainFields = {
-  enabled: document.getElementById("brain-enabled"),
-  target: document.getElementById("brain-target"),
-  apiKey: document.getElementById("brain-api-key"),
-  model: document.getElementById("brain-model"),
-  thinkInterval: document.getElementById("brain-thinkInterval"),
-  temperature: document.getElementById("brain-temperature"),
-  systemPrompt: document.getElementById("brain-system"),
-  skill: document.getElementById("brain-skill"),
-};
-
-function readBrainForm() {
-  return {
-    enabled: !!brainFields.enabled.checked,
-    target: brainFields.target.value || "you",
-    apiKey: brainFields.apiKey.value || "",
-    model: brainFields.model.value || "claude-sonnet-4-20250514",
-    thinkInterval: Number(brainFields.thinkInterval.value),
-    temperature: Number(brainFields.temperature.value),
-    systemPrompt: brainFields.systemPrompt.value,
-    skill: brainFields.skill.value,
-  };
-}
-
-function syncBrainForm() {
-  const b = { ...defaultBrain(), ...state.brain };
-  brainFields.enabled.checked = !!b.enabled;
-  brainFields.target.value = b.target || "you";
-  brainFields.apiKey.value = b.apiKey || "";
-  // Keep custom models selectable if previously saved
-  if (b.model && ![...brainFields.model.options].some((o) => o.value === b.model)) {
-    const opt = document.createElement("option");
-    opt.value = b.model;
-    opt.textContent = b.model;
-    brainFields.model.appendChild(opt);
-  }
-  brainFields.model.value = b.model || "claude-sonnet-4-20250514";
-  brainFields.thinkInterval.value = b.thinkInterval ?? 0.85;
-  brainFields.temperature.value = b.temperature ?? 0.2;
-  document.getElementById("val-thinkInterval").textContent = Number(brainFields.thinkInterval.value).toFixed(2);
-  document.getElementById("val-temperature").textContent = Number(brainFields.temperature.value).toFixed(2);
-  brainFields.systemPrompt.value = b.systemPrompt || "";
-  brainFields.skill.value = b.skill || "";
-  updateBrainStatusLine();
-}
-
-function persistBrainFromForm() {
-  const brain = readBrainForm();
-  state.brain = { ...defaultBrain(), ...brain };
-  game.applyBrainConfig(state.brain);
-  saveState(state);
-  updateBrainStatusLine();
-}
-
-function updateBrainStatusLine() {
-  const b = state.brain || defaultBrain();
-  if (!els.brainStatusLine) return;
-  if (!b.enabled) {
-    els.brainStatusLine.textContent = "Brain offline — enable and add an API key to race autonomously.";
-  } else if (!b.apiKey?.trim()) {
-    els.brainStatusLine.textContent = "Enabled, but missing API key — Claude cannot reason yet.";
-  } else {
-    const who =
-      b.target === "alpha" ? "α Alpha" : b.target === "bravo" ? "β Bravo" : "your drone";
-    els.brainStatusLine.textContent = `Ready — Claude will pilot ${who} using your system prompt + skill.`;
-  }
-}
-
 brainFields.thinkInterval.addEventListener("input", () => {
-  document.getElementById("val-thinkInterval").textContent = Number(brainFields.thinkInterval.value).toFixed(2);
+  document.getElementById("val-thinkInterval").textContent = Number(
+    brainFields.thinkInterval.value,
+  ).toFixed(2);
 });
 brainFields.temperature.addEventListener("input", () => {
-  document.getElementById("val-temperature").textContent = Number(brainFields.temperature.value).toFixed(2);
+  document.getElementById("val-temperature").textContent = Number(
+    brainFields.temperature.value,
+  ).toFixed(2);
 });
-brainFields.enabled.addEventListener("change", () => {
-  persistBrainFromForm();
-});
-brainFields.target.addEventListener("change", () => {
-  persistBrainFromForm();
-});
+
+for (const key of ["enabled", "target", "model", "apiKey", "systemPrompt", "skill"]) {
+  const el = brainFields[key];
+  el.addEventListener("change", () => persistBrainFromForm());
+}
+brainFields.thinkInterval.addEventListener("change", () => persistBrainFromForm());
+brainFields.temperature.addEventListener("change", () => persistBrainFromForm());
 
 document.getElementById("btn-brain-save").addEventListener("click", () => {
   persistBrainFromForm();
-  els.brainStatusLine.textContent = "Brain saved.";
-  setTimeout(updateBrainStatusLine, 900);
+  updateBrainStatusLine("Brain saved.");
+  setTimeout(() => updateBrainStatusLine(), 900);
 });
 
 function rivalStatus(r) {
   if (r.crashed) return "CRASH";
   if (r.finished) return `${r.time.toFixed(1)}s`;
-  if (game.phase === "racing" || game.phase === "countdown") return "RACING";
+  if (game && (game.phase === "racing" || game.phase === "countdown")) return "RACING";
   return "READY";
 }
 
-game.onHud = (h) => {
-  const flying = h.phase === "countdown" || h.phase === "racing";
-  hud.classList.toggle("hidden", !flying && h.phase !== "finished");
-  if (h.phase === "finished") hud.classList.add("hidden");
+if (game) {
+  game.onHud = (h) => {
+    const flying = h.phase === "countdown" || h.phase === "racing";
+    hud.classList.toggle("hidden", !flying && h.phase !== "finished");
+    if (h.phase === "finished") hud.classList.add("hidden");
 
-  countdownEl.classList.toggle("hidden", h.phase !== "countdown");
-  if (h.phase === "countdown") {
-    countdownEl.textContent = h.countdown > 0 ? String(h.countdown) : "GO";
-  }
-
-  els.time.textContent = h.time.toFixed(1);
-  els.speed.textContent = Math.round(h.speed);
-  els.energy.textContent = Math.round(h.energy);
-  els.energy.parentElement.classList.toggle("warn", h.energy < 25);
-  els.hp.textContent = Math.round(h.integrity);
-  els.hp.parentElement.classList.toggle("warn", h.integrity < 35);
-  els.gates.textContent = `${h.gates}/${h.gatesTotal}`;
-  els.hits.textContent = h.collisions;
-  els.wind.textContent = Math.round(h.wind);
-  els.best.textContent = h.best;
-  els.alpha.textContent = rivalStatus(h.alpha);
-  els.bravo.textContent = rivalStatus(h.bravo);
-
-  const showBrain = flying && h.brain?.enabled;
-  brainHud.classList.toggle("hidden", !showBrain);
-  if (showBrain) {
-    const t = h.brain.target;
-    els.brainHudTarget.textContent =
-      t === "alpha" ? "α ALPHA" : t === "bravo" ? "β BRAVO" : "YOU";
-    els.brainHudStatus.textContent = (h.brain.status || "—").toUpperCase();
-    els.brainHudReason.textContent = h.brain.error || h.brain.reason || "";
-    brainHud.classList.toggle("err", h.brain.status === "error");
-  }
-
-  const objective = document.getElementById("objective");
-  if (objective && h.phase === "racing") {
-    if (h.onPadBlocked) {
-      objective.textContent = `Need ${h.gatesLeft} more ring${h.gatesLeft === 1 ? "" : "s"} before finish counts!`;
-    } else if (h.gatesLeft === 0) {
-      objective.textContent = "All rings collected — land on the gold finish pad!";
-    } else if (h.brain?.enabled && h.brain.target === "you") {
-      objective.textContent = `Claude piloting · rings ${h.gates}/${h.gatesTotal}`;
-    } else {
-      objective.textContent = `Collect ALL gold rings (${h.gates}/${h.gatesTotal}) · then land to win`;
+    countdownEl.classList.toggle("hidden", h.phase !== "countdown");
+    if (h.phase === "countdown") {
+      countdownEl.textContent = h.countdown > 0 ? String(h.countdown) : "GO";
     }
-  }
-};
 
-game.onResult = (r) => {
-  saveState(state);
-  document.getElementById("res-place").textContent = String(r.place);
-  document.getElementById("res-score").textContent = String(r.score);
-  document.getElementById("res-time").textContent = r.time.toFixed(1);
-  document.getElementById("res-gates").textContent = `${r.gates}/${r.gatesTotal}`;
-  document.getElementById("res-hits").textContent = String(r.collisions);
-  document.getElementById("res-energy").textContent = String(r.energy);
-  document.getElementById("res-alpha").textContent = r.alphaCrashed
-    ? "CRASH"
-    : r.alphaTime
-      ? `${r.alphaTime.toFixed(1)}s`
+    els.time.textContent = h.time.toFixed(1);
+    els.speed.textContent = Math.round(h.speed);
+    els.energy.textContent = Math.round(h.energy);
+    els.energy.parentElement.classList.toggle("warn", h.energy < 25);
+    els.hp.textContent = Math.round(h.integrity);
+    els.hp.parentElement.classList.toggle("warn", h.integrity < 35);
+    els.gates.textContent = `${h.gates}/${h.gatesTotal}`;
+    els.hits.textContent = h.collisions;
+    els.wind.textContent = Math.round(h.wind);
+    els.best.textContent = h.best;
+    els.alpha.textContent = rivalStatus(h.alpha);
+    els.bravo.textContent = rivalStatus(h.bravo);
+
+    const showBrain = flying && h.brain?.enabled;
+    brainHud.classList.toggle("hidden", !showBrain);
+    if (showBrain) {
+      const t = h.brain.target;
+      els.brainHudTarget.textContent =
+        t === "alpha" ? "α ALPHA" : t === "bravo" ? "β BRAVO" : "YOU";
+      els.brainHudStatus.textContent = (h.brain.status || "—").toUpperCase();
+      els.brainHudReason.textContent = h.brain.error || h.brain.reason || "";
+      brainHud.classList.toggle("err", h.brain.status === "error");
+    }
+
+    const objective = document.getElementById("objective");
+    if (objective && h.phase === "racing") {
+      if (h.onPadBlocked) {
+        objective.textContent = `Need ${h.gatesLeft} more ring${h.gatesLeft === 1 ? "" : "s"} before finish counts!`;
+      } else if (h.gatesLeft === 0) {
+        objective.textContent = "All rings collected — land on the gold finish pad!";
+      } else if (h.brain?.enabled && h.brain.target === "you") {
+        objective.textContent = `Claude piloting · rings ${h.gates}/${h.gatesTotal}`;
+      } else {
+        objective.textContent = `Collect ALL gold rings (${h.gates}/${h.gatesTotal}) · then land to win`;
+      }
+    }
+  };
+
+  game.onResult = (r) => {
+    saveState(state);
+    document.getElementById("res-place").textContent = String(r.place);
+    document.getElementById("res-score").textContent = String(r.score);
+    document.getElementById("res-time").textContent = r.time.toFixed(1);
+    document.getElementById("res-gates").textContent = `${r.gates}/${r.gatesTotal}`;
+    document.getElementById("res-hits").textContent = String(r.collisions);
+    document.getElementById("res-energy").textContent = String(r.energy);
+    document.getElementById("res-alpha").textContent = r.alphaCrashed
+      ? "CRASH"
+      : r.alphaTime
+        ? `${r.alphaTime.toFixed(1)}s`
+        : "DNF";
+    document.getElementById("res-bravo").textContent = r.bravoTime
+      ? `${r.bravoTime.toFixed(1)}s`
       : "DNF";
-  document.getElementById("res-bravo").textContent = r.bravoTime
-    ? `${r.bravoTime.toFixed(1)}s`
-    : "DNF";
-  document.getElementById("res-best-msg").classList.toggle("hidden", !r.isBest);
-  showScreen("results");
-};
+    document.getElementById("res-best-msg").classList.toggle("hidden", !r.isBest);
+    showScreen("results");
+  };
+}
 
 syncSliders();
-syncBrainForm();
 els.menuBest.textContent = state.bestScore || 0;
 showScreen("menu");
 window.addEventListener("beforeunload", () => {
