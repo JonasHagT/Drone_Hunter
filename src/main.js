@@ -37,7 +37,18 @@ const els = {
   brainHudStatus: document.getElementById("brain-hud-status"),
   brainHudReason: document.getElementById("brain-hud-reason"),
   brainStatusLine: document.getElementById("brain-status-line"),
+  brainSaveBadge: document.getElementById("brain-save-badge"),
 };
+
+let saveBadgeTimer = 0;
+function flashSaved(text = "Saved") {
+  const badge = els.brainSaveBadge;
+  if (!badge) return;
+  badge.textContent = text;
+  badge.classList.remove("hidden");
+  clearTimeout(saveBadgeTimer);
+  saveBadgeTimer = setTimeout(() => badge.classList.add("hidden"), 1800);
+}
 
 /* —— Build Intelligence form (wired before Game so UI works even if WebGL fails) —— */
 const brainFields = {
@@ -253,8 +264,7 @@ for (const key of ["apiKey", "systemPrompt", "skill"]) {
     clearTimeout(autosaveTimer);
     autosaveTimer = setTimeout(() => {
       persistBrainFromForm();
-      updateBrainStatusLine("Draft saved.");
-      setTimeout(() => updateBrainStatusLine(), 1200);
+      flashSaved("Draft saved");
     }, 600);
   });
 }
@@ -263,21 +273,18 @@ const brainDefaults = defaultBrain();
 document.getElementById("btn-reset-system").addEventListener("click", () => {
   brainFields.systemPrompt.value = brainDefaults.systemPrompt;
   persistBrainFromForm();
-  updateBrainStatusLine("System prompt reset to default.");
-  setTimeout(() => updateBrainStatusLine(), 1200);
+  flashSaved("Prompt reset");
 });
 document.getElementById("btn-reset-skill").addEventListener("click", () => {
   brainFields.skill.value = brainDefaults.skill;
   persistBrainFromForm();
-  updateBrainStatusLine("Skill reset to default.");
-  setTimeout(() => updateBrainStatusLine(), 1200);
+  flashSaved("Skill reset");
 });
 
 document.getElementById("btn-brain-save").addEventListener("click", () => {
   clearTimeout(autosaveTimer);
   persistBrainFromForm();
-  updateBrainStatusLine("Brain saved.");
-  setTimeout(() => updateBrainStatusLine(), 1200);
+  flashSaved("Brain saved");
 });
 
 function rivalStatus(r) {
