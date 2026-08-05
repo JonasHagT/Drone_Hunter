@@ -1,17 +1,19 @@
 /**
  * Claude-powered race intelligence.
- * User-authored system prompt + skills drive periodic control decisions.
+ * Rich telemetry (+ optional sparse vision) drives periodic control decisions.
  */
 
 const DEFAULT_SYSTEM = `You are the flight computer for a racing drone in Otto's voxel AI challenge.
-Fly the course, collect every gold ring, then land gently on the gold finish pad.
+Fly the course, collect every gold ring in order of the rings list, then land gently on the gold finish pad.
+Use telemetry first: rings[].to (body-relative), clearance, hazards, and trail. The optional camera frame is a sparse visual check only.
 Respond ONLY with compact JSON — no markdown, no prose.`;
 
 const DEFAULT_SKILL = `# Racing skill
-- Prefer clear air over raw speed near walls, fans, and movers.
-- Cut corners only when forward clearance is high.
-- Climb early for bridges and caves; descend for low rings.
-- After all rings, approach the finish pad slowly and land.`;
+- Steer toward rings[0].to (f=forward, r=right, u=up in body frame).
+- Prefer clear air: if clearance.f is low, yaw toward the more open of clearance.l / clearance.r and climb if needed.
+- Brake (lower forward) near movers/fans and when approaching the finish pad.
+- Cut corners only when clearance.f is high and the next ring is close in yaw.
+- After rings is empty, approach finish.to slowly and land (climb negative near pad).`;
 
 export function defaultBrain() {
   return {
@@ -21,6 +23,9 @@ export function defaultBrain() {
     model: "claude-sonnet-4-20250514",
     temperature: 0.2,
     thinkInterval: 0.85,
+    visionEnabled: true,
+    visionInterval: 2.0,
+    historyLength: 6,
     systemPrompt: DEFAULT_SYSTEM,
     skill: DEFAULT_SKILL,
   };
@@ -52,6 +57,27 @@ function parseIntent(text) {
   }
 }
 
+/** Compact trail entry — enough to detect stuck / oscillation. */
+function trailEntry(snapshot) {
+  const c = snapshot.clearance || {};
+  const n = snapshot.rings?.[0]?.to || snapshot.toNext || {};
+  return {
+    t: snapshot.time,
+    p: snapshot.pos,
+    spd: snapshot.speed,
+    yaw: snapshot.yaw,
+    cf: c.f ?? c.forward,
+    nd: n.d ?? null,
+    intent: snapshot.lastIntent
+      ? {
+          f: snapshot.lastIntent.forward,
+          y: snapshot.lastIntent.yaw,
+          c: snapshot.lastIntent.climb,
+        }
+      : null,
+  };
+}
+
 export class ClaudeBrain {
   constructor(config = {}) {
     this.config = { ...defaultBrain(), ...config };
@@ -60,8 +86,12 @@ export class ClaudeBrain {
     this.lastError = "";
     this.lastReason = "";
     this._timer = 0;
+    this._visionAge = 999;
     this._inflight = false;
     this._abort = null;
+    this._trail = [];
+    this._cachedVision = null; // { data, mediaType, age }
+    this.visionStatus = "off"; // off | waiting | attached | skipped
   }
 
   setConfig(config = {}) {
@@ -74,6 +104,10 @@ export class ClaudeBrain {
     this.lastError = "";
     this.lastReason = "";
     this._timer = 0;
+    this._visionAge = 999;
+    this._trail = [];
+    this._cachedVision = null;
+    this.visionStatus = this.config.visionEnabled ? "waiting" : "off";
     if (this._abort) {
       this._abort.abort();
       this._abort = null;
@@ -97,7 +131,6 @@ export class ClaudeBrain {
     const climb = this.intent.climb;
     const fx = -Math.sin(yaw);
     const fz = -Math.cos(yaw);
-    // yaw intent bends left/right relative to facing
     const sx = fx * f + Math.cos(yaw) * turn * 0.85;
     const sz = fz * f + Math.sin(yaw) * turn * 0.85;
     const sy = climb * 0.9 + 0.05;
@@ -106,12 +139,14 @@ export class ClaudeBrain {
   }
 
   /**
-   * Call each frame while racing. Triggers Claude on thinkInterval.
-   * @param {() => object} snapshotFn sensor / telemetry builder
+   * Call each frame while racing.
+   * @param {() => object} snapshotFn telemetry builder
+   * @param {() => ({data:string, mediaType:string}|null)} [visionFn] optional frame grabber
    */
-  update(dt, snapshotFn) {
+  update(dt, snapshotFn, visionFn = null) {
     if (!this.config.enabled) {
       this.status = "offline";
+      this.visionStatus = "off";
       return this.intent;
     }
     if (!this.config.apiKey?.trim()) {
@@ -121,12 +156,40 @@ export class ClaudeBrain {
     }
 
     this._timer += dt;
+    this._visionAge += dt;
+
+    const visionInterval = clamp(Number(this.config.visionInterval) || 2, 1, 8);
+    if (
+      this.config.visionEnabled &&
+      typeof visionFn === "function" &&
+      this._visionAge >= visionInterval
+    ) {
+      const frame = visionFn();
+      if (frame?.data) {
+        this._cachedVision = frame;
+        this._visionAge = 0;
+        this.visionStatus = "waiting";
+      }
+    }
+
     const interval = clamp(Number(this.config.thinkInterval) || 0.85, 0.35, 3);
     if (!this._inflight && this._timer >= interval) {
       this._timer = 0;
-      this._request(snapshotFn());
+      const snap = snapshotFn();
+      this._pushTrail(snap);
+      this._request(snap);
     }
     return this.intent;
+  }
+
+  _pushTrail(snapshot) {
+    const max = clamp(Math.round(Number(this.config.historyLength) || 6), 0, 12);
+    if (max <= 0) {
+      this._trail = [];
+      return;
+    }
+    this._trail.push(trailEntry(snapshot));
+    while (this._trail.length > max) this._trail.shift();
   }
 
   async _request(snapshot) {
@@ -135,11 +198,30 @@ export class ClaudeBrain {
     if (this._abort) this._abort.abort();
     this._abort = new AbortController();
 
+    const payload = {
+      ...snapshot,
+      trail: this._trail.slice(0, -1), // prior ticks only (current is the live fields)
+      visionNote: this.config.visionEnabled
+        ? "A single downscaled chase-cam JPEG may be attached when a fresh frame is due (~every visionInterval)."
+        : "Vision disabled — trust telemetry.",
+    };
+    // Never put raw image bytes into the JSON telemetry blob
+    delete payload._vision;
+
     const system = [
       this.config.systemPrompt?.trim() || DEFAULT_SYSTEM,
       "",
       "## Skill",
       this.config.skill?.trim() || DEFAULT_SKILL,
+      "",
+      "## Telemetry legend",
+      "pos/vel/yaw/speed: craft state. yaw=0 faces -Z world.",
+      "rings: remaining gold rings in course order. Each has xyz world + to:{f,r,u,d} body-relative (forward/right/up/dist).",
+      "path: next waypoints. finish.to: body-relative to landing pad.",
+      "clearance {f,l,r,u,d}: free meters before obstacle.",
+      "hazards.movers / hazards.fans: nearby threats (world xyz, body to{}, fan dir).",
+      "trail: recent compact history for stuck/oscillation detection.",
+      "goal: collect all rings then land on finish (low speed).",
       "",
       "## Control schema",
       'Return JSON: {"forward":-1..1,"yaw":-1..1,"climb":-1..1,"reason":"short"}',
@@ -148,11 +230,36 @@ export class ClaudeBrain {
       "climb: +up -down",
     ].join("\n");
 
-    const user = [
-      "Telemetry snapshot for one control tick:",
-      JSON.stringify(snapshot),
-      "Choose the next control intent.",
-    ].join("\n");
+    const textBlock = {
+      type: "text",
+      text: [
+        "Telemetry for one control tick (JSON):",
+        JSON.stringify(payload),
+        "Choose the next control intent.",
+      ].join("\n"),
+    };
+
+    const content = [textBlock];
+    const attachVision =
+      this.config.visionEnabled &&
+      this._cachedVision?.data &&
+      this._visionAge < clamp(Number(this.config.visionInterval) || 2, 1, 8) + 0.05;
+
+    if (attachVision) {
+      content.push({
+        type: "image",
+        source: {
+          type: "base64",
+          media_type: this._cachedVision.mediaType || "image/jpeg",
+          data: this._cachedVision.data,
+        },
+      });
+      this.visionStatus = "attached";
+      // Consume frame so we don't re-send the same image every think tick
+      this._cachedVision = null;
+    } else {
+      this.visionStatus = this.config.visionEnabled ? "skipped" : "off";
+    }
 
     try {
       const res = await fetch("/api/claude/v1/messages", {
@@ -167,7 +274,7 @@ export class ClaudeBrain {
           max_tokens: 180,
           temperature: clamp(Number(this.config.temperature) || 0.2, 0, 1),
           system,
-          messages: [{ role: "user", content: user }],
+          messages: [{ role: "user", content }],
         }),
         signal: this._abort.signal,
       });
@@ -193,7 +300,6 @@ export class ClaudeBrain {
       if (err?.name === "AbortError") return;
       this.status = "error";
       this.lastError = err?.message || "Claude request failed";
-      // Soft fallback: keep mild forward so the craft does not stall mid-course
       this.intent = {
         forward: 0.35,
         yaw: 0,

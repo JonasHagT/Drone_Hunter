@@ -35,6 +35,7 @@ const els = {
   briefBest: document.getElementById("brief-best"),
   brainHudTarget: document.getElementById("brain-hud-target"),
   brainHudStatus: document.getElementById("brain-hud-status"),
+  brainHudVision: document.getElementById("brain-hud-vision"),
   brainHudReason: document.getElementById("brain-hud-reason"),
   brainStatusLine: document.getElementById("brain-status-line"),
   brainSaveBadge: document.getElementById("brain-save-badge"),
@@ -58,6 +59,9 @@ const brainFields = {
   model: document.getElementById("brain-model"),
   thinkInterval: document.getElementById("brain-thinkInterval"),
   temperature: document.getElementById("brain-temperature"),
+  visionEnabled: document.getElementById("brain-vision"),
+  visionInterval: document.getElementById("brain-visionInterval"),
+  historyLength: document.getElementById("brain-historyLength"),
   systemPrompt: document.getElementById("brain-system"),
   skill: document.getElementById("brain-skill"),
 };
@@ -70,6 +74,9 @@ function readBrainForm() {
     model: brainFields.model.value || "claude-sonnet-4-20250514",
     thinkInterval: Number(brainFields.thinkInterval.value),
     temperature: Number(brainFields.temperature.value),
+    visionEnabled: !!brainFields.visionEnabled.checked,
+    visionInterval: Number(brainFields.visionInterval.value),
+    historyLength: Number(brainFields.historyLength.value),
     systemPrompt: brainFields.systemPrompt.value,
     skill: brainFields.skill.value,
   };
@@ -109,12 +116,21 @@ function syncBrainForm() {
   brainFields.model.value = b.model || "claude-sonnet-4-20250514";
   brainFields.thinkInterval.value = b.thinkInterval ?? 0.85;
   brainFields.temperature.value = b.temperature ?? 0.2;
+  brainFields.visionEnabled.checked = b.visionEnabled !== false;
+  brainFields.visionInterval.value = b.visionInterval ?? 2;
+  brainFields.historyLength.value = b.historyLength ?? 6;
   document.getElementById("val-thinkInterval").textContent = Number(
     brainFields.thinkInterval.value,
   ).toFixed(2);
   document.getElementById("val-temperature").textContent = Number(
     brainFields.temperature.value,
   ).toFixed(2);
+  document.getElementById("val-visionInterval").textContent = Number(
+    brainFields.visionInterval.value,
+  ).toFixed(2);
+  document.getElementById("val-historyLength").textContent = String(
+    Math.round(Number(brainFields.historyLength.value)),
+  );
   brainFields.systemPrompt.value = b.systemPrompt || "";
   brainFields.skill.value = b.skill || "";
   updateBrainStatusLine();
@@ -250,12 +266,32 @@ brainFields.temperature.addEventListener("input", () => {
     brainFields.temperature.value,
   ).toFixed(2);
 });
+brainFields.visionInterval.addEventListener("input", () => {
+  document.getElementById("val-visionInterval").textContent = Number(
+    brainFields.visionInterval.value,
+  ).toFixed(2);
+});
+brainFields.historyLength.addEventListener("input", () => {
+  document.getElementById("val-historyLength").textContent = String(
+    Math.round(Number(brainFields.historyLength.value)),
+  );
+});
 
-for (const key of ["enabled", "target", "model", "apiKey", "systemPrompt", "skill"]) {
+for (const key of [
+  "enabled",
+  "target",
+  "model",
+  "apiKey",
+  "systemPrompt",
+  "skill",
+  "visionEnabled",
+]) {
   brainFields[key].addEventListener("change", () => persistBrainFromForm());
 }
 brainFields.thinkInterval.addEventListener("change", () => persistBrainFromForm());
 brainFields.temperature.addEventListener("change", () => persistBrainFromForm());
+brainFields.visionInterval.addEventListener("change", () => persistBrainFromForm());
+brainFields.historyLength.addEventListener("change", () => persistBrainFromForm());
 
 // Autosave while typing so long prompts survive a reload or accidental navigation
 let autosaveTimer = 0;
@@ -325,6 +361,9 @@ if (game) {
       els.brainHudTarget.textContent =
         t === "alpha" ? "α ALPHA" : t === "bravo" ? "β BRAVO" : "YOU";
       els.brainHudStatus.textContent = (h.brain.status || "—").toUpperCase();
+      const v = h.brain.vision;
+      els.brainHudVision.textContent =
+        v === "attached" ? "CAM+" : v === "skipped" ? "CAM-" : v === "waiting" ? "CAM…" : "";
       els.brainHudReason.textContent = h.brain.error || h.brain.reason || "";
       brainHud.classList.toggle("err", h.brain.status === "error");
     }

@@ -53,6 +53,7 @@
           <span class="brain-hud-label">CLAUDE</span>
           <span id="brain-hud-target">YOU</span>
           <span id="brain-hud-status">—</span>
+          <span id="brain-hud-vision"></span>
           <span id="brain-hud-reason"></span>
         </div>
         <div id="objective" class="objective">Collect ALL gold rings · then land on the finish pad</div>
@@ -166,6 +167,20 @@
             <input type="range" id="brain-thinkInterval" min="0.4" max="2.5" step="0.05" value="0.85" /></label>
           <label class="slider"><span>Temperature <em id="val-temperature">0.20</em></span>
             <input type="range" id="brain-temperature" min="0" max="1" step="0.05" value="0.2" /></label>
+
+          <label class="field-toggle">
+            <input type="checkbox" id="brain-vision" checked />
+            <span>Attach one chase-cam frame every vision interval</span>
+          </label>
+          <label class="slider"><span>Vision interval (s) <em id="val-visionInterval">2.00</em></span>
+            <input type="range" id="brain-visionInterval" min="1" max="6" step="0.25" value="2" /></label>
+          <label class="slider"><span>Trail length <em id="val-historyLength">6</em></span>
+            <input type="range" id="brain-historyLength" min="0" max="12" step="1" value="6" /></label>
+          <p class="panel-copy brain-note">
+            Telemetry always includes all remaining ring coords (body-relative), nearby movers/fans,
+            clearance probes, and a short trail. Vision is optional and sparse — one ~320px JPEG
+            every vision interval, not every think tick.
+          </p>
 
           <div class="field">
             <span class="field-head">

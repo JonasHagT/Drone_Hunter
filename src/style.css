@@ -374,6 +374,14 @@ body,
 #brain-hud-status {
   color: var(--ink-ui);
 }
+.brain-note {
+  font-size: 0.78rem;
+  margin-top: -0.2rem;
+  margin-bottom: 0.9rem;
+}
+#brain-hud-vision {
+  color: #7fdbff;
+}
 #brain-hud-reason {
   font-family: var(--font-body);
   font-size: 0.72rem;

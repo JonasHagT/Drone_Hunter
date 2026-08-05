@@ -107,64 +107,183 @@ export class Game {
     return this.drone;
   }
 
+  _r1(n) {
+    return Math.round(n * 10) / 10;
+  }
+
+  /** Body-relative offset: f=forward, r=right, u=up, d=distance */
+  _bodyRel(from, yaw, to) {
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const dz = to.z - from.z;
+    const fx = -Math.sin(yaw);
+    const fz = -Math.cos(yaw);
+    const rx = Math.cos(yaw);
+    const rz = -Math.sin(yaw);
+    const f = dx * fx + dz * fz;
+    const r = dx * rx + dz * rz;
+    const d = Math.hypot(dx, dy, dz);
+    return {
+      f: this._r1(f),
+      r: this._r1(r),
+      u: this._r1(dy),
+      d: this._r1(d),
+    };
+  }
+
+  _probeClearance(pos, dir, max = 10, radius = 0.9) {
+    const step = 0.8;
+    let d = step;
+    const tmp = new THREE.Vector3();
+    while (d <= max) {
+      tmp.copy(pos).addScaledVector(dir, d);
+      if (this.course.collide(tmp, radius) || this.course.hitMover(tmp)) {
+        return this._r1(Math.max(0, d - step));
+      }
+      d += step;
+    }
+    return max;
+  }
+
+  /**
+   * Downscale the live WebGL canvas to a small JPEG for sparse vision.
+   * Returns { data, mediaType } or null.
+   */
+  _captureVisionFrame() {
+    try {
+      const src = this.renderer.domElement;
+      if (!src || !src.width) return null;
+      if (!this._visionCanvas) {
+        this._visionCanvas = document.createElement("canvas");
+        this._visionCtx = this._visionCanvas.getContext("2d", { alpha: false });
+      }
+      // ~320×180 keeps tokens/cost low while still readable for rings/walls
+      const w = 320;
+      const h = Math.max(120, Math.round((src.height / src.width) * w));
+      this._visionCanvas.width = w;
+      this._visionCanvas.height = h;
+      this._visionCtx.drawImage(src, 0, 0, w, h);
+      const dataUrl = this._visionCanvas.toDataURL("image/jpeg", 0.55);
+      const comma = dataUrl.indexOf(",");
+      if (comma < 0) return null;
+      return { data: dataUrl.slice(comma + 1), mediaType: "image/jpeg" };
+    } catch {
+      return null;
+    }
+  }
+
   _brainSnapshot() {
     const craft = this._controlledCraft();
     const pos = craft.group.position;
     const vel = craft.velocity;
     const yaw = craft.yaw ?? 0;
     const fwd = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
-    const nextGate = this.course.gates.find((g) => !g.collected);
+    const left = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+    const right = left.clone().multiplyScalar(-1);
     const finish = this.course.finish.padCenter;
     const wind = this.course.getWindAt(pos);
 
-    // Cheap clearance probes for the model
-    const probe = (dir, max = 10) => {
-      const step = 0.8;
-      let d = step;
-      const tmp = new THREE.Vector3();
-      while (d <= max) {
-        tmp.copy(pos).addScaledVector(dir, d);
-        if (this.course.collide(tmp, 0.9) || this.course.hitMover(tmp)) return Number((d - step).toFixed(1));
-        d += step;
-      }
-      return max;
-    };
+    // All remaining rings in course order — primary navigation signal
+    const rings = [];
+    this.course.gates.forEach((g, i) => {
+      if (g.collected) return;
+      rings.push({
+        i,
+        x: this._r1(g.position.x),
+        y: this._r1(g.position.y),
+        z: this._r1(g.position.z),
+        to: this._bodyRel(pos, yaw, g.position),
+      });
+    });
+
+    // Look-ahead waypoints (next few on the racing line)
+    const wps = this.course.waypoints || [];
+    let wpStart = 0;
+    while (wpStart < wps.length - 1 && pos.z > wps[wpStart].z + 2) wpStart++;
+    const path = [];
+    for (let k = 0; k < 4 && wpStart + k < wps.length; k++) {
+      const wp = wps[wpStart + k];
+      path.push({
+        x: this._r1(wp.x),
+        y: this._r1(wp.y),
+        z: this._r1(wp.z),
+        to: this._bodyRel(pos, yaw, wp),
+      });
+    }
+
+    // Nearby movers / fans only — keep payload small
+    const hazards = { movers: [], fans: [] };
+    for (const m of this.course.movers) {
+      const mp = m.mesh.position;
+      const dist = pos.distanceTo(mp);
+      if (dist > 22) continue;
+      hazards.movers.push({
+        x: this._r1(mp.x),
+        y: this._r1(mp.y),
+        z: this._r1(mp.z),
+        axis: m.axis,
+        to: this._bodyRel(pos, yaw, mp),
+      });
+    }
+    for (const f of this.course.fans) {
+      const fp = f.object.position;
+      const dist = pos.distanceTo(fp);
+      if (dist > 24) continue;
+      hazards.fans.push({
+        x: this._r1(fp.x),
+        y: this._r1(fp.y),
+        z: this._r1(fp.z),
+        active: !!f.active,
+        dir: {
+          x: this._r1(f.dir.x),
+          y: this._r1(f.dir.y),
+          z: this._r1(f.dir.z),
+        },
+        str: Math.round(f.strength),
+        to: this._bodyRel(pos, yaw, fp),
+      });
+    }
+
+    const speed = vel.length();
+    const cf = this._probeClearance(pos, fwd, 12);
+    const stuck =
+      speed < 2.2 && cf < 2.5
+        ? "likely_stuck"
+        : speed < 4 && cf < 4
+          ? "slow_near_wall"
+          : "ok";
 
     return {
       target: this._brainTarget(),
-      time: Number(this.raceTime.toFixed(1)),
-      pos: { x: +pos.x.toFixed(1), y: +pos.y.toFixed(1), z: +pos.z.toFixed(1) },
-      vel: { x: +vel.x.toFixed(1), y: +vel.y.toFixed(1), z: +vel.z.toFixed(1) },
-      speed: +vel.length().toFixed(1),
-      yaw: +yaw.toFixed(2),
+      time: this._r1(this.raceTime),
+      pos: { x: this._r1(pos.x), y: this._r1(pos.y), z: this._r1(pos.z) },
+      vel: { x: this._r1(vel.x), y: this._r1(vel.y), z: this._r1(vel.z) },
+      speed: this._r1(speed),
+      yaw: this._r1(yaw),
       energy: craft.energy != null ? Math.round(craft.energy) : null,
       integrity: craft.integrity != null ? Math.round(craft.integrity) : null,
       collisions: craft.collisions || 0,
-      gatesDone: this.course.gatesDone(),
-      gatesTotal: this.course.gates.length,
-      gatesLeft: this.course.gatesLeft(),
-      nextRing: nextGate
-        ? {
-            x: +nextGate.position.x.toFixed(1),
-            y: +nextGate.position.y.toFixed(1),
-            z: +nextGate.position.z.toFixed(1),
-            dist: +pos.distanceTo(nextGate.position).toFixed(1),
-          }
-        : null,
+      ringsDone: this.course.gatesDone(),
+      ringsLeft: rings.length,
+      rings,
+      path,
       finish: {
-        x: +finish.x.toFixed(1),
-        y: +finish.y.toFixed(1),
-        z: +finish.z.toFixed(1),
-        dist: +pos.distanceTo(finish).toFixed(1),
+        x: this._r1(finish.x),
+        y: this._r1(finish.y),
+        z: this._r1(finish.z),
+        to: this._bodyRel(pos, yaw, finish),
+        ready: rings.length === 0,
       },
-      wind: { x: +wind.x.toFixed(1), y: +wind.y.toFixed(1), z: +wind.z.toFixed(1) },
+      wind: { x: this._r1(wind.x), y: this._r1(wind.y), z: this._r1(wind.z) },
       clearance: {
-        forward: probe(fwd, 12),
-        left: probe(new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw)), 8),
-        right: probe(new THREE.Vector3(-Math.cos(yaw), 0, Math.sin(yaw)), 8),
-        up: probe(new THREE.Vector3(0, 1, 0), 6),
-        down: probe(new THREE.Vector3(0, -1, 0), 6),
+        f: cf,
+        l: this._probeClearance(pos, left, 8),
+        r: this._probeClearance(pos, right, 8),
+        u: this._probeClearance(pos, new THREE.Vector3(0, 1, 0), 6),
+        d: this._probeClearance(pos, new THREE.Vector3(0, -1, 0), 6),
       },
+      hazards,
+      status: stuck,
       lastIntent: this.brain.intent,
     };
   }
@@ -361,7 +480,11 @@ export class Game {
     } else if (this.phase === "racing") {
       this.raceTime += dt;
       if (this._brainActive()) {
-        this.brain.update(dt, () => this._brainSnapshot());
+        this.brain.update(
+          dt,
+          () => this._brainSnapshot(),
+          () => this._captureVisionFrame(),
+        );
       }
       this._syncBrainControls();
 
@@ -423,6 +546,7 @@ export class Game {
           enabled: !!this.state.brain?.enabled,
           target: this._brainTarget(),
           status: this.brain.status,
+          vision: this.brain.visionStatus,
           reason: this.brain.lastReason || this.brain.intent?.reason || "",
           error: this.brain.lastError || "",
         },
