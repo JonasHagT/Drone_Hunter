@@ -3,3 +3,7 @@ dist
 .DS_Store
 *.local
 .write-test
+
+# local smoke-test captures
+*.webp
+screenshot_*.png

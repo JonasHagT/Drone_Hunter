@@ -4,6 +4,7 @@ import { Course } from "./Course.js";
 import { AICompetitor } from "./AICompetitor.js";
 import { Input } from "./Input.js";
 import { ConfettiCannons } from "./ConfettiCannons.js";
+import { ClaudeBrain, defaultBrain } from "./ClaudeBrain.js";
 
 /**
  * Race states: menu | briefing | countdown | racing | finished
@@ -12,6 +13,7 @@ export class Game {
   constructor(canvas, state) {
     this.canvas = canvas;
     this.state = state;
+    if (!this.state.brain) this.state.brain = defaultBrain();
     this.phase = "menu";
     this.clock = new THREE.Clock();
     this._time = 0;
@@ -53,6 +55,7 @@ export class Game {
     this.scene.add(this.alpha.group);
     this.scene.add(this.bravo.group);
 
+    this.brain = new ClaudeBrain(this.state.brain);
     this.input = new Input();
     this.input.bindCanvas(canvas);
     this.input.setEnabled(false);
@@ -82,6 +85,230 @@ export class Game {
     this.drone.setParams(this.state.drone);
     this.alpha.setParams(this.state.drone);
     this.bravo.setParams(this.state.drone);
+  }
+
+  applyBrainConfig(brain) {
+    this.state.brain = { ...defaultBrain(), ...this.state.brain, ...brain };
+    this.brain.setConfig(this.state.brain);
+  }
+
+  _brainActive() {
+    return !!(this.state.brain?.enabled && this.state.brain?.apiKey?.trim());
+  }
+
+  _brainTarget() {
+    return this.state.brain?.target || "you";
+  }
+
+  _controlledCraft() {
+    const target = this._brainTarget();
+    if (target === "alpha") return this.alpha;
+    if (target === "bravo") return this.bravo;
+    return this.drone;
+  }
+
+  _r1(n) {
+    return Math.round(n * 10) / 10;
+  }
+
+  /** Body-relative offset: f=forward, r=right, u=up, d=distance */
+  _bodyRel(from, yaw, to) {
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const dz = to.z - from.z;
+    const fx = -Math.sin(yaw);
+    const fz = -Math.cos(yaw);
+    const rx = Math.cos(yaw);
+    const rz = -Math.sin(yaw);
+    const f = dx * fx + dz * fz;
+    const r = dx * rx + dz * rz;
+    const d = Math.hypot(dx, dy, dz);
+    return {
+      f: this._r1(f),
+      r: this._r1(r),
+      u: this._r1(dy),
+      d: this._r1(d),
+    };
+  }
+
+  _probeClearance(pos, dir, max = 10, radius = 0.9) {
+    const step = 0.8;
+    let d = step;
+    const tmp = new THREE.Vector3();
+    while (d <= max) {
+      tmp.copy(pos).addScaledVector(dir, d);
+      if (this.course.collide(tmp, radius) || this.course.hitMover(tmp)) {
+        return this._r1(Math.max(0, d - step));
+      }
+      d += step;
+    }
+    return max;
+  }
+
+  /**
+   * Downscale the live WebGL canvas to a small JPEG for sparse vision.
+   * Returns { data, mediaType } or null.
+   */
+  _captureVisionFrame() {
+    try {
+      const src = this.renderer.domElement;
+      if (!src || !src.width) return null;
+      if (!this._visionCanvas) {
+        this._visionCanvas = document.createElement("canvas");
+        this._visionCtx = this._visionCanvas.getContext("2d", { alpha: false });
+      }
+      // ~320×180 keeps tokens/cost low while still readable for rings/walls
+      const w = 320;
+      const h = Math.max(120, Math.round((src.height / src.width) * w));
+      this._visionCanvas.width = w;
+      this._visionCanvas.height = h;
+      this._visionCtx.drawImage(src, 0, 0, w, h);
+      const dataUrl = this._visionCanvas.toDataURL("image/jpeg", 0.55);
+      const comma = dataUrl.indexOf(",");
+      if (comma < 0) return null;
+      return { data: dataUrl.slice(comma + 1), mediaType: "image/jpeg" };
+    } catch {
+      return null;
+    }
+  }
+
+  _brainSnapshot() {
+    const craft = this._controlledCraft();
+    const pos = craft.group.position;
+    const vel = craft.velocity;
+    const yaw = craft.yaw ?? 0;
+    const fwd = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
+    const left = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+    const right = left.clone().multiplyScalar(-1);
+    const finish = this.course.finish.padCenter;
+    const wind = this.course.getWindAt(pos);
+
+    // All remaining rings in course order — primary navigation signal
+    const rings = [];
+    this.course.gates.forEach((g, i) => {
+      if (g.collected) return;
+      rings.push({
+        i,
+        x: this._r1(g.position.x),
+        y: this._r1(g.position.y),
+        z: this._r1(g.position.z),
+        to: this._bodyRel(pos, yaw, g.position),
+      });
+    });
+
+    // Look-ahead waypoints (next few on the racing line)
+    const wps = this.course.waypoints || [];
+    let wpStart = 0;
+    while (wpStart < wps.length - 1 && pos.z > wps[wpStart].z + 2) wpStart++;
+    const path = [];
+    for (let k = 0; k < 4 && wpStart + k < wps.length; k++) {
+      const wp = wps[wpStart + k];
+      path.push({
+        x: this._r1(wp.x),
+        y: this._r1(wp.y),
+        z: this._r1(wp.z),
+        to: this._bodyRel(pos, yaw, wp),
+      });
+    }
+
+    // Nearby movers / fans only — keep payload small
+    const hazards = { movers: [], fans: [] };
+    for (const m of this.course.movers) {
+      const mp = m.mesh.position;
+      const dist = pos.distanceTo(mp);
+      if (dist > 22) continue;
+      hazards.movers.push({
+        x: this._r1(mp.x),
+        y: this._r1(mp.y),
+        z: this._r1(mp.z),
+        axis: m.axis,
+        to: this._bodyRel(pos, yaw, mp),
+      });
+    }
+    for (const f of this.course.fans) {
+      const fp = f.object.position;
+      const dist = pos.distanceTo(fp);
+      if (dist > 24) continue;
+      hazards.fans.push({
+        x: this._r1(fp.x),
+        y: this._r1(fp.y),
+        z: this._r1(fp.z),
+        active: !!f.active,
+        dir: {
+          x: this._r1(f.dir.x),
+          y: this._r1(f.dir.y),
+          z: this._r1(f.dir.z),
+        },
+        str: Math.round(f.strength),
+        to: this._bodyRel(pos, yaw, fp),
+      });
+    }
+
+    const speed = vel.length();
+    const cf = this._probeClearance(pos, fwd, 12);
+    const stuck =
+      speed < 2.2 && cf < 2.5
+        ? "likely_stuck"
+        : speed < 4 && cf < 4
+          ? "slow_near_wall"
+          : "ok";
+
+    return {
+      target: this._brainTarget(),
+      time: this._r1(this.raceTime),
+      pos: { x: this._r1(pos.x), y: this._r1(pos.y), z: this._r1(pos.z) },
+      vel: { x: this._r1(vel.x), y: this._r1(vel.y), z: this._r1(vel.z) },
+      speed: this._r1(speed),
+      yaw: this._r1(yaw),
+      energy: craft.energy != null ? Math.round(craft.energy) : null,
+      integrity: craft.integrity != null ? Math.round(craft.integrity) : null,
+      collisions: craft.collisions || 0,
+      ringsDone: this.course.gatesDone(),
+      ringsLeft: rings.length,
+      rings,
+      path,
+      finish: {
+        x: this._r1(finish.x),
+        y: this._r1(finish.y),
+        z: this._r1(finish.z),
+        to: this._bodyRel(pos, yaw, finish),
+        ready: rings.length === 0,
+      },
+      wind: { x: this._r1(wind.x), y: this._r1(wind.y), z: this._r1(wind.z) },
+      clearance: {
+        f: cf,
+        l: this._probeClearance(pos, left, 8),
+        r: this._probeClearance(pos, right, 8),
+        u: this._probeClearance(pos, new THREE.Vector3(0, 1, 0), 6),
+        d: this._probeClearance(pos, new THREE.Vector3(0, -1, 0), 6),
+      },
+      hazards,
+      status: stuck,
+      lastIntent: this.brain.intent,
+    };
+  }
+
+  _syncBrainControls() {
+    const active = this._brainActive() && (this.phase === "racing" || this.phase === "countdown");
+    const target = this._brainTarget();
+
+    this.alpha.setExternalSteer(null);
+    this.bravo.setExternalSteer(null);
+
+    if (!active || this.phase !== "racing") {
+      this.input.clearOverride();
+      return;
+    }
+
+    if (target === "you") {
+      this.input.setOverride(this.brain.axis());
+    } else if (target === "alpha") {
+      this.input.clearOverride();
+      this.alpha.setExternalSteer(this.brain.steerHint(this.alpha.yaw));
+    } else if (target === "bravo") {
+      this.input.clearOverride();
+      this.bravo.setExternalSteer(this.brain.steerHint(this.bravo.yaw));
+    }
   }
 
   setPhase(phase) {
@@ -124,6 +351,9 @@ export class Game {
     this.bravo.setParams(this.state.drone);
     this.alpha.reset();
     this.bravo.reset();
+    this.brain.setConfig(this.state.brain);
+    this.brain.reset();
+    this.input.clearOverride();
     this.raceTime = 0;
     this.gateBonus = 0;
     this.result = null;
@@ -249,6 +479,15 @@ export class Game {
       if (this.countdown <= 0) this.setPhase("racing");
     } else if (this.phase === "racing") {
       this.raceTime += dt;
+      if (this._brainActive()) {
+        this.brain.update(
+          dt,
+          () => this._brainSnapshot(),
+          () => this._captureVisionFrame(),
+        );
+      }
+      this._syncBrainControls();
+
       const speed = this.drone.update(dt, this.input, wind, { canFly: true });
 
       // Keep player inside the voxel course corridor
@@ -276,6 +515,7 @@ export class Game {
         this._finish();
       }
     } else if (this.phase === "menu" || this.phase === "briefing" || this.phase === "finished") {
+      this.input.clearOverride();
       this.drone.update(dt, this.input, new THREE.Vector3(), { canFly: false });
       for (const r of this.drone.rotors) r.rotation.y += dt * 12;
       this.alpha.update(dt, false);
@@ -302,6 +542,14 @@ export class Game {
           && this.course.gatesLeft() > 0,
         best: this.state.bestScore || 0,
         wind: wind.length(),
+        brain: {
+          enabled: !!this.state.brain?.enabled,
+          target: this._brainTarget(),
+          status: this.brain.status,
+          vision: this.brain.visionStatus,
+          reason: this.brain.lastReason || this.brain.intent?.reason || "",
+          error: this.brain.lastError || "",
+        },
         alpha: {
           finished: this.alpha.finished,
           crashed: this.alpha.crashed,

@@ -1,3 +1,5 @@
+import { defaultBrain } from "./game/ClaudeBrain.js";
+
 const STORAGE_KEY = "otto-drone-ai-challenge-v1";
 
 export const PRESETS = {
@@ -13,20 +15,25 @@ export function defaultDrone() {
 export function loadState() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { drone: defaultDrone(), bestScore: 0 };
+    if (!raw) return { drone: defaultDrone(), bestScore: 0, brain: defaultBrain() };
     const parsed = JSON.parse(raw);
     return {
       drone: { ...defaultDrone(), ...(parsed.drone || {}) },
       bestScore: parsed.bestScore || 0,
+      brain: { ...defaultBrain(), ...(parsed.brain || {}) },
     };
   } catch {
-    return { drone: defaultDrone(), bestScore: 0 };
+    return { drone: defaultDrone(), bestScore: 0, brain: defaultBrain() };
   }
 }
 
 export function saveState(state) {
   localStorage.setItem(
     STORAGE_KEY,
-    JSON.stringify({ drone: state.drone, bestScore: state.bestScore || 0 }),
+    JSON.stringify({
+      drone: state.drone,
+      bestScore: state.bestScore || 0,
+      brain: state.brain || defaultBrain(),
+    }),
   );
 }

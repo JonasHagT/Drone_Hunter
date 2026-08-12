@@ -29,6 +29,8 @@ export class AICompetitor {
     this.invuln = 0;
     this.stuckTimer = 0;
     this.avoidSide = profile === "alpha" ? 1 : -1;
+    /** Optional external steer from ClaudeBrain (normalized world dir). */
+    this.externalSteer = null;
     this._steer = new THREE.Vector3();
     this._tmp = new THREE.Vector3();
 
@@ -106,7 +108,18 @@ export class AICompetitor {
     this.invuln = 0;
     this.stuckTimer = 0;
     this.avoidSide = this.profile === "alpha" ? 1 : -1;
+    this.externalSteer = null;
     this.group.visible = true;
+  }
+
+  setExternalSteer(dir) {
+    if (!dir) {
+      this.externalSteer = null;
+      return;
+    }
+    this.externalSteer = new THREE.Vector3(dir.x, dir.y, dir.z);
+    if (this.externalSteer.lengthSq() > 0.0001) this.externalSteer.normalize();
+    else this.externalSteer = null;
   }
 
   /** True if a sphere at pos would hit voxels or movers */
@@ -232,7 +245,15 @@ export class AICompetitor {
     if (goalDir.lengthSq() < 0.01) goalDir.set(0, 0, 1);
     else goalDir.normalize();
 
-    const steer = this._chooseSteer(goalDir);
+    // Claude (or other) brain can override local probe steering
+    let steer;
+    if (this.externalSteer && this.externalSteer.lengthSq() > 0.01) {
+      steer = this.externalSteer.clone();
+      // Blend a little toward the waypoint so we don't drift forever
+      steer.lerp(goalDir, 0.22).normalize();
+    } else {
+      steer = this._chooseSteer(goalDir);
+    }
 
     // Smooth yaw toward steer heading (visual + helps read turns)
     const desiredYaw = Math.atan2(steer.x, steer.z);
